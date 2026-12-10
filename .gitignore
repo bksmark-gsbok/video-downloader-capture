@@ -1,0 +1,8 @@
+# 빌드 결과물
+*.o
+*.exe
+*.zip
+*.old
+dist/
+installer/stage/
+installer/zipstage/
