@@ -3,14 +3,17 @@
  *
  * [동영상] yt-dlp.exe 를 감싸서 YouTube / Facebook 등의 동영상을 받습니다.
  *   같은 폴더에 yt-dlp.exe 가 있어야 합니다.
- *   (선택) ffmpeg.exe / deno.exe 가 같은 폴더에 있으면 우선 사용합니다.
- *   받은 파일은 이 프로그램이 있는 폴더 아래 videos 폴더에 저장됩니다.
+ *   같은 폴더의 ffmpeg\\ 폴더(또는 ffmpeg.exe)와 deno.exe 가 있으면 우선 사용합니다.
+ *   받은 파일은 저장 위치(기본: 다운로드\\VideoDownloader) 아래 videos 폴더에 저장됩니다.
  * [캡처] 영역 캡처, 캡처 목록(골라서 복사), 글자 추출(OCR), 복사한 텍스트 기록.
- *   캡처는 이 프로그램이 있는 폴더 아래 captures 폴더에 저장됩니다.
+ *   캡처는 저장 위치 아래 captures 폴더에 저장됩니다.
+ *   저장 위치는 [저장 위치 변경] 으로 바꿀 수 있고, 고른 폴더는 레지스트리
+ *   HKCU\\Software\\VideoDownloaderLocal 의 DataDir 값에 기억합니다.
  *
  * 빌드: x86_64-w64-mingw32-gcc (build.sh 참고)
  */
 #include "app.h"
+#include <shlobj.h>
 
 #define APP_TITLE   L"동영상 다운로더 · 화면 캡처"
 #define APP_CLASS   L"VideoDownloaderMainWnd"
@@ -30,6 +33,10 @@
 #define IDC_CAPLIST 112
 #define IDC_TEXTHIST 113
 #define IDC_CAPDIR  114
+#define IDC_DATADIR 115
+
+#define SETTINGS_KEY L"Software\\VideoDownloaderLocal"
+#define SETTINGS_DATADIR L"DataDir"
 
 #define HK_CAPTURE  1
 #define HK_CAPLIST  2
@@ -57,13 +64,16 @@ HWND g_main;
 HINSTANCE g_inst;
 wchar_t g_base[1024];             /* exe 가 있는 폴더 (끝에 \ 없음) */
 wchar_t g_capdir[1100];           /* 캡처 저장 폴더 */
-static HWND g_label, g_url, g_paste, g_down, g_stop, g_open, g_update, g_log, g_status;
+static HWND g_label, g_url, g_paste, g_down, g_stop, g_open, g_update, g_log, g_status, g_datadir_btn;
 static HWND g_cap_label, g_capture, g_caplist, g_texthist, g_capdir_btn;
 static HFONT g_font;
 static int g_dpi = 96;
 static wchar_t g_ytdlp[1100];
+static wchar_t g_datadir[1024];    /* 저장 위치 (videos, captures 의 부모 폴더) */
 static wchar_t g_outdir[1100];
-static wchar_t g_ffmpeg[1100];
+static wchar_t g_ffmpeg[1100];      /* <폴더>\\ffmpeg.exe */
+static wchar_t g_ffdir[1100];       /* <폴더>\\ffmpeg (함께 배포되는 ffmpeg 폴더) */
+static wchar_t g_ffdir_exe[1200];   /* <폴더>\\ffmpeg\\ffmpeg.exe */
 static wchar_t g_deno[1100];
 static HANDLE g_logfile = INVALID_HANDLE_VALUE;
 static HANDLE g_job = NULL;
@@ -419,6 +429,7 @@ static void kill_running(void) {
 static void set_busy(BOOL busy) {
     EnableWindow(g_down, !busy);
     EnableWindow(g_update, !busy);
+    EnableWindow(g_datadir_btn, !busy);
     EnableWindow(g_stop, busy);
     HWND f = GetFocus();
     if (f && !IsWindowEnabled(f)) SetFocus(g_url);
@@ -451,7 +462,9 @@ static void common_args(SB *sb) {
         sb_arg(sb, L"--js-runtimes"); sb_arg(sb, d.p);
         free(d.p);
     }
-    if (file_exists(g_ffmpeg)) { sb_arg(sb, L"--ffmpeg-location"); sb_arg(sb, g_base); }
+    /* 함께 배포된 ffmpeg 폴더가 있으면 그것을, 없으면 같은 폴더의 ffmpeg.exe 를 사용 (둘 다 없으면 PATH) */
+    if (file_exists(g_ffdir_exe)) { sb_arg(sb, L"--ffmpeg-location"); sb_arg(sb, g_ffdir); }
+    else if (file_exists(g_ffmpeg)) { sb_arg(sb, L"--ffmpeg-location"); sb_arg(sb, g_base); }
 }
 
 static void start_diag(void) {
@@ -615,6 +628,100 @@ static void on_done(int failed, Job *job) {
     }
 }
 
+/* ---- 저장 위치 ---- */
+static const GUID FOLDERID_Downloads_ =
+    { 0x374de290, 0x123f, 0x4565, { 0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b } };
+
+/* 기본 저장 위치: Windows 가 알려 주는 다운로드 폴더 아래 VideoDownloader.
+ * (다운로드 폴더를 다른 드라이브로 옮긴 경우도 그 위치를 따름) */
+static void default_datadir(wchar_t *out, size_t cch) {
+    PWSTR dl = NULL;
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Downloads_, 0, NULL, &dl)) && dl) {
+        swprintf(out, cch, L"%ls\\VideoDownloader", dl);
+        CoTaskMemFree(dl);
+        return;
+    }
+    if (dl) CoTaskMemFree(dl);
+    wchar_t prof[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        swprintf(out, cch, L"%ls\\Downloads\\VideoDownloader", prof);
+        return;
+    }
+    swprintf(out, cch, L"%ls", g_base);   /* 마지막 수단: 프로그램 폴더 */
+}
+
+static BOOL load_saved_datadir(wchar_t *out, DWORD cch) {
+    DWORD bytes = cch * sizeof(wchar_t);
+    LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, SETTINGS_KEY, SETTINGS_DATADIR,
+                              RRF_RT_REG_SZ, NULL, out, &bytes);
+    if (st != ERROR_SUCCESS || !out[0]) return FALSE;
+    DWORD a = GetFileAttributesW(out);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL save_datadir(const wchar_t *dir) {
+    return RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS_KEY, SETTINGS_DATADIR, REG_SZ, dir,
+                           (DWORD)((wcslen(dir) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+
+/* 폴더를 (중간 폴더까지) 만든다. 이미 있으면 성공 */
+static BOOL ensure_dir(const wchar_t *dir) {
+    int rc = SHCreateDirectoryExW(NULL, dir, NULL);
+    return rc == ERROR_SUCCESS || rc == ERROR_ALREADY_EXISTS || rc == ERROR_FILE_EXISTS;
+}
+
+static void apply_datadir(const wchar_t *dir) {
+    wcsncpy(g_datadir, dir, 1023);
+    g_datadir[1023] = 0;
+    size_t n = wcslen(g_datadir);
+    while (n > 3 && g_datadir[n - 1] == L'\\') g_datadir[--n] = 0;   /* 끝의 \ 제거 (D:\ 는 유지) */
+    if (n > 0 && g_datadir[n - 1] == L'\\')
+        swprintf(g_outdir, 1100, L"%lsvideos", g_datadir), swprintf(g_capdir, 1100, L"%lscaptures", g_datadir);
+    else
+        swprintf(g_outdir, 1100, L"%ls\\videos", g_datadir), swprintf(g_capdir, 1100, L"%ls\\captures", g_datadir);
+}
+
+static void choose_datadir(HWND hwnd) {
+    BROWSEINFOW bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.hwndOwner = hwnd;
+    bi.lpszTitle = L"동영상과 캡처를 저장할 폴더를 고르세요. 그 안에 videos, captures 폴더가 만들어집니다.";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX | BIF_VALIDATE;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return;
+    wchar_t dir[MAX_PATH];
+    BOOL ok = SHGetPathFromIDListW(pidl, dir);
+    CoTaskMemFree(pidl);
+    if (!ok || !dir[0]) {
+        log_line(L"[저장 위치] 이 위치는 저장 폴더로 쓸 수 없습니다. 일반 폴더를 골라 주세요.");
+        return;
+    }
+
+    /* 실제로 쓸 수 있는지 videos, captures 를 만들어 확인 */
+    wchar_t old[1024];
+    wcscpy(old, g_datadir);
+    apply_datadir(dir);
+    if (!ensure_dir(g_outdir) || !ensure_dir(g_capdir)) {
+        wchar_t msg[1400];
+        swprintf(msg, 1400, L"[저장 위치] 이 폴더에는 저장할 수 없습니다(쓰기 권한 확인): %ls", g_datadir);
+        log_line(msg);
+        apply_datadir(old);
+        return;
+    }
+    BOOL saved = save_datadir(g_datadir);
+    wchar_t line[1300];
+    log_line(L"");
+    swprintf(line, 1300, L"[저장 위치] 바꿨습니다%ls", saved ? L"." : L". (다음 실행 때 기억하지 못할 수 있습니다)");
+    log_line(line);
+    swprintf(line, 1300, L"  동영상: %ls", g_outdir);
+    log_line(line);
+    swprintf(line, 1300, L"  캡처:   %ls", g_capdir);
+    log_line(line);
+    set_status(L"저장 위치를 바꿨습니다.");
+    caplist_notify_new();
+}
+
 /* ---- 레이아웃 ---- */
 static void layout(HWND hwnd) {
     RECT rc;
@@ -629,7 +736,7 @@ static void layout(HWND hwnd) {
     y += urlH + gap;
 
     int x = m;
-    int wPaste = S(100), wDown = S(120), wStop = S(80), wOpen = S(130), wUpd = S(130);
+    int wPaste = S(100), wDown = S(120), wStop = S(80), wOpen = S(130), wUpd = S(130), wDir = S(130);
     MoveWindow(g_paste, x, y, wPaste, btnH, TRUE); x += wPaste + gap;
     MoveWindow(g_down, x, y, wDown, btnH, TRUE);   x += wDown + gap;
     MoveWindow(g_stop, x, y, wStop, btnH, TRUE);
@@ -637,6 +744,8 @@ static void layout(HWND hwnd) {
     MoveWindow(g_update, xr, y, wUpd, btnH, TRUE);
     xr -= gap + wOpen;
     MoveWindow(g_open, xr, y, wOpen, btnH, TRUE);
+    xr -= gap + wDir;
+    MoveWindow(g_datadir_btn, xr, y, wDir, btnH, TRUE);
     y += btnH + gap + S(4);
 
     /* 화면 캡처 줄 */
@@ -677,6 +786,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_paste = mk(L"BUTTON", L"붙여넣기", WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_PASTE, hwnd);
         g_down = mk(L"BUTTON", L"다운로드", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, IDC_DOWN, hwnd);
         g_stop = mk(L"BUTTON", L"중지", WS_TABSTOP | BS_PUSHBUTTON | WS_DISABLED, 0, IDC_STOP, hwnd);
+        g_datadir_btn = mk(L"BUTTON", L"저장 위치 변경", WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_DATADIR, hwnd);
         g_open = mk(L"BUTTON", L"저장 폴더 열기", WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_OPEN, hwnd);
         g_update = mk(L"BUTTON", L"yt-dlp 업데이트", WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_UPDATE, hwnd);
         g_cap_label = mk(L"STATIC", L"화면 캡처 — 단축키는 이 프로그램이 켜져 있는 동안(최소화 포함) 어디서나 동작합니다", 0, 0, IDC_CAP_LABEL, hwnd);
@@ -694,6 +804,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wchar_t line[1300];
         swprintf(line, 1300, L"동영상 다운로더 · 화면 캡처  v%ls", APP_VERSION);
         log_line(line);
+        ensure_dir(g_outdir);
+        ensure_dir(g_capdir);
         swprintf(line, 1300, L"동영상 저장 위치: %ls", g_outdir);
         log_line(line);
         swprintf(line, 1300, L"캡처 저장 위치: %ls", g_capdir);
@@ -731,7 +843,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *mi = (MINMAXINFO *)lp;
-        mi->ptMinTrackSize.x = S(760);
+        mi->ptMinTrackSize.x = S(820);
         mi->ptMinTrackSize.y = S(460);
         return 0;
     }
@@ -785,6 +897,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_CAPTURE: capture_region_start(TRUE); return 0;
         case IDC_CAPLIST: caplist_show(); return 0;
         case IDC_TEXTHIST: texthist_show(NULL); return 0;
+        case IDC_DATADIR:
+            if (!g_running) choose_datadir(hwnd);
+            return 0;
         case IDC_CAPDIR:
             CreateDirectoryW(g_capdir, NULL);
             ShellExecuteW(hwnd, L"open", g_capdir, NULL, NULL, SW_SHOWNORMAL);
@@ -841,13 +956,18 @@ static void init_paths(void) {
     if (slash) *slash = 0;
     wcscpy(g_base, exe);
     swprintf(g_ytdlp, 1100, L"%ls\\yt-dlp.exe", g_base);
-    swprintf(g_outdir, 1100, L"%ls\\videos", g_base);
     swprintf(g_ffmpeg, 1100, L"%ls\\ffmpeg.exe", g_base);
+    swprintf(g_ffdir, 1100, L"%ls\\ffmpeg", g_base);
+    swprintf(g_ffdir_exe, 1200, L"%ls\\ffmpeg\\ffmpeg.exe", g_base);
     swprintf(g_deno, 1100, L"%ls\\deno.exe", g_base);
-    swprintf(g_capdir, 1100, L"%ls\\captures", g_base);
+
+    wchar_t dir[1024];
+    if (!load_saved_datadir(dir, 1024)) default_datadir(dir, 1024);
+    apply_datadir(dir);
+    ensure_dir(g_datadir);
 
     wchar_t logpath[1100];
-    swprintf(logpath, 1100, L"%ls\\%ls", g_base, LOG_NAME);
+    swprintf(logpath, 1100, L"%ls\\%ls", g_datadir, LOG_NAME);
     g_logfile = CreateFileW(logpath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
                             FILE_ATTRIBUTE_NORMAL, NULL);
 }
@@ -879,6 +999,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show) {
     gdip_init();
 
     InitializeCriticalSection(&g_cs);
+    OleInitialize(NULL);
     init_paths();
 
     g_job = CreateJobObjectW(NULL, NULL);
@@ -919,6 +1040,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int show) {
         }
     }
     if (g_logfile != INVALID_HANDLE_VALUE) CloseHandle(g_logfile);
+    OleUninitialize();
     if (g_job) CloseHandle(g_job);
     return 0;
 }

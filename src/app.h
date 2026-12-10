@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define APP_VERSION L"1.1.0"
+#define APP_VERSION L"1.2.0"
 
 /* ---- main.c ---- */
 extern HWND g_main;

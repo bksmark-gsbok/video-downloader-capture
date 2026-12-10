@@ -1,0 +1,38 @@
+THIRD-PARTY NOTICES
+===================
+
+This package bundles the following third-party programs. Each is an
+unmodified binary from its project's official release, shipped as a
+separate executable. Each remains under its own license; see the linked
+project pages for the full license texts and source code.
+
+1. yt-dlp
+   File:     yt-dlp.exe
+   Version:  2026.12.06 (official release binary)
+   Project:  https://github.com/yt-dlp/yt-dlp
+   License:  The Unlicense. The release binary also contains third-party
+             components under their own licenses; see the project's
+             LICENSE and THIRD_PARTY_LICENSES files.
+
+2. FFmpeg
+   Files:    ffmpeg\ffmpeg.exe, ffmpeg\ffprobe.exe, ffmpeg\*.dll
+   Version:  N-129710-g23f0980955-20261209
+             (ffmpeg-master-latest-win64-gpl-shared, yt-dlp/FFmpeg-Builds)
+   Project:  https://ffmpeg.org/
+   Build:    https://github.com/yt-dlp/FFmpeg-Builds
+   License:  GNU General Public License version 3 (GPLv3).
+             The license text shipped with the build is included as
+             ffmpeg\LICENSE.txt.
+   Source:   FFmpeg source code is available from https://ffmpeg.org/ and
+             https://git.ffmpeg.org/ffmpeg.git (commit 23f0980955). The
+             build scripts and patches are in the yt-dlp/FFmpeg-Builds
+             repository linked above.
+
+3. Deno
+   File:     deno.exe
+   Version:  2.9.9 (official release binary)
+   Project:  https://github.com/denoland/deno
+   License:  MIT License. See the project's LICENSE.md.
+
+The program itself (video_downloader.exe) calls these as separate
+processes and does not link against them.
